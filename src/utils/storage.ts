@@ -42,6 +42,7 @@ export function getDefaultSettings(): AppSettings {
 }
 
 export function getDefaultState(): AppState {
+  const now = Date.now();
   return {
     version: 1,
     sessions: [],
@@ -55,8 +56,12 @@ export function getDefaultState(): AppState {
       soundEnabled: true,
       vibrateEnabled: true,
       soundTheme: 'chime',
+      updatedAt: now,
     },
     presets: DEFAULT_PRESETS,
+    presetsUpdatedAt: now,
+    activeSubjectId: 'patoloji',
+    activeSubjectUpdatedAt: now,
   };
 }
 
@@ -85,6 +90,10 @@ export function loadState(): AppState {
         Array.isArray(parsed.presets) && parsed.presets.length > 0
           ? parsed.presets
           : def.presets,
+      presetsUpdatedAt: parsed.presetsUpdatedAt || def.presetsUpdatedAt,
+      activeSubjectId: parsed.activeSubjectId || def.activeSubjectId,
+      activeSubjectUpdatedAt: parsed.activeSubjectUpdatedAt || def.activeSubjectUpdatedAt,
+      liveTimer: parsed.liveTimer,
     };
   } catch {
     return getDefaultState();
@@ -100,65 +109,136 @@ export function saveState(state: AppState): void {
 }
 
 /**
- * Timestamp-based bidirectional merge between local and remote (PC <-> Android)
+ * Full-state timestamp-based bidirectional merge between local and remote (PC <-> Android):
+ * Syncs sessions, calendar edits/deletes, trial exams, target score & branch, daily/weekly/subject goals,
+ * TUS exam date, schedule & sound theme, presets, active subject, live timer, theme, Gemini reviews,
+ * Google Calendar synced IDs, and API keys/settings.
  */
 export function mergeAppStates(local: AppState, remote: AppState): AppState {
+  if (!remote) return local;
+  if (!local) return remote;
+
+  // 1. Sessions (includes study logs, manual entries, inline edits, and delete tombstones)
   const sessionMap = new Map<string, StudySession>();
-  for (const s of local.sessions) sessionMap.set(s.id, s);
-  for (const s of remote.sessions) {
+  for (const s of local.sessions || []) sessionMap.set(s.id, s);
+  for (const s of remote.sessions || []) {
     const existing = sessionMap.get(s.id);
     if (!existing || (s.updatedAt || 0) > (existing.updatedAt || 0)) {
       sessionMap.set(s.id, s);
     }
   }
 
+  // 2. Trial Exams (General TUS + Subject trials + delete tombstones)
   const examMap = new Map<string, TrialExam>();
-  for (const e of local.exams) examMap.set(e.id, e);
-  for (const e of remote.exams) {
+  for (const e of local.exams || []) examMap.set(e.id, e);
+  for (const e of remote.exams || []) {
     const existing = examMap.get(e.id);
     if (!existing || (e.updatedAt || 0) > (existing.updatedAt || 0)) {
       examMap.set(e.id, e);
     }
   }
 
+  // 3. Settings (keep newest global settings + union synced IDs + newest Gemini review + preserve device peer URL)
   const remoteSettingsNewer =
     (remote.settings?.updatedAt || 0) > (local.settings?.updatedAt || 0);
 
-  const mergedSettings: AppSettings = remoteSettingsNewer
-    ? {
-        ...local.settings,
-        ...remote.settings,
-        // Always keep local device's own sync peer URL, Google/Gemini tokens & landscape dim preference
-        syncPeerUrl: local.settings.syncPeerUrl,
-        googleCalendarToken: local.settings.googleCalendarToken,
-        googleOAuthClientId: local.settings.googleOAuthClientId,
-        geminiApiKey: local.settings.geminiApiKey,
-        googleCalendarSyncedIds: Array.from(
-          new Set([
-            ...(local.settings.googleCalendarSyncedIds || []),
-            ...(remote.settings.googleCalendarSyncedIds || []),
-          ])
-        ),
-        autoLandscapeScreensaver: local.settings.autoLandscapeScreensaver,
-        screensaverDimLevel: local.settings.screensaverDimLevel,
-      }
-    : {
-        ...local.settings,
-        googleCalendarSyncedIds: Array.from(
-          new Set([
-            ...(local.settings.googleCalendarSyncedIds || []),
-            ...(remote.settings?.googleCalendarSyncedIds || []),
-          ])
-        ),
-      };
+  const localReview = local.settings?.lastGeminiReview;
+  const remoteReview = remote.settings?.lastGeminiReview;
+  const newestGeminiReview =
+    (remoteReview?.createdAt || 0) > (localReview?.createdAt || 0)
+      ? remoteReview
+      : localReview;
+
+  const unionGcalSyncedIds = Array.from(
+    new Set([
+      ...(local.settings?.googleCalendarSyncedIds || []),
+      ...(remote.settings?.googleCalendarSyncedIds || []),
+    ])
+  );
+
+  const baseSettings = remoteSettingsNewer
+    ? { ...local.settings, ...remote.settings }
+    : { ...remote.settings, ...local.settings };
+
+  const mergedSettings: AppSettings = {
+    ...baseSettings,
+    subjectWeeklyGoalsMin: remoteSettingsNewer
+      ? { ...(remote.settings?.subjectWeeklyGoalsMin || {}) }
+      : { ...(local.settings?.subjectWeeklyGoalsMin || {}) },
+    googleCalendarSyncedIds: unionGcalSyncedIds,
+    lastGeminiReview: newestGeminiReview,
+    // Keep non-empty API keys / OAuth client IDs synchronized across devices so user only configures once
+    geminiApiKey:
+      (remoteSettingsNewer ? remote.settings?.geminiApiKey : local.settings?.geminiApiKey) ||
+      local.settings?.geminiApiKey ||
+      remote.settings?.geminiApiKey ||
+      '',
+    googleOAuthClientId:
+      (remoteSettingsNewer
+        ? remote.settings?.googleOAuthClientId
+        : local.settings?.googleOAuthClientId) ||
+      local.settings?.googleOAuthClientId ||
+      remote.settings?.googleOAuthClientId ||
+      '',
+    googleCalendarToken:
+      (remoteSettingsNewer
+        ? remote.settings?.googleCalendarToken
+        : local.settings?.googleCalendarToken) ||
+      local.settings?.googleCalendarToken ||
+      remote.settings?.googleCalendarToken ||
+      '',
+    // Keep hardware-local device preferences on each device
+    syncPeerUrl: local.settings?.syncPeerUrl || '',
+    autoLandscapeScreensaver: local.settings?.autoLandscapeScreensaver ?? true,
+    screensaverDimLevel: local.settings?.screensaverDimLevel ?? 0.85,
+    updatedAt: Math.max(local.settings?.updatedAt || 0, remote.settings?.updatedAt || 0),
+  };
+
+  // 4. Schedule (Pomodoro study/break/repeats, auto-advance, sound theme)
+  const remoteScheduleNewer =
+    (remote.schedule?.updatedAt || 0) > (local.schedule?.updatedAt || 0);
+  const mergedSchedule = remoteScheduleNewer
+    ? { ...local.schedule, ...remote.schedule }
+    : { ...remote.schedule, ...local.schedule };
+
+  // 5. Presets
+  const remotePresetsNewer = (remote.presetsUpdatedAt || 0) > (local.presetsUpdatedAt || 0);
+  const mergedPresets =
+    remotePresetsNewer && Array.isArray(remote.presets) && remote.presets.length > 0
+      ? remote.presets
+      : local.presets;
+  const mergedPresetsUpdatedAt = Math.max(
+    local.presetsUpdatedAt || 0,
+    remote.presetsUpdatedAt || 0
+  );
+
+  // 6. Active TUS Subject
+  const remoteSubjectNewer =
+    (remote.activeSubjectUpdatedAt || 0) > (local.activeSubjectUpdatedAt || 0);
+  const mergedActiveSubjectId = remoteSubjectNewer
+    ? remote.activeSubjectId || local.activeSubjectId
+    : local.activeSubjectId || remote.activeSubjectId;
+  const mergedActiveSubjectUpdatedAt = Math.max(
+    local.activeSubjectUpdatedAt || 0,
+    remote.activeSubjectUpdatedAt || 0
+  );
+
+  // 7. Live Running/Paused Timer Snapshot
+  const remoteTimerNewer =
+    (remote.liveTimer?.updatedAt || 0) > (local.liveTimer?.updatedAt || 0);
+  const mergedLiveTimer = remoteTimerNewer ? remote.liveTimer : local.liveTimer;
 
   return {
     version: 1,
     sessions: Array.from(sessionMap.values()).sort((a, b) => b.startTime - a.startTime),
     exams: Array.from(examMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
     settings: mergedSettings,
-    schedule: local.schedule,
-    presets: local.presets,
+    schedule: mergedSchedule,
+    presets: mergedPresets,
+    presetsUpdatedAt: mergedPresetsUpdatedAt,
+    activeSubjectId: mergedActiveSubjectId,
+    activeSubjectUpdatedAt: mergedActiveSubjectUpdatedAt,
+    liveTimer: mergedLiveTimer,
   };
 }
 

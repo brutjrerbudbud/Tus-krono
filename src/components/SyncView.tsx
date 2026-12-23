@@ -438,12 +438,23 @@ export const SyncView: React.FC<SyncViewProps> = ({
           <div className="goal-label-group">
             <Smartphone size={18} className="text-emerald" />
             <div>
-              <h3>PC ↔ Android Anlık Wi-Fi Senkronizasyonu</h3>
+              <h3>PC ↔ Android Tam Senkronizasyon</h3>
               <span className="muted-sm">
-                Aynı Wi-Fi ağında ücretsiz, bulut gerektirmeyen ve pil dostu çift yönlü eşitleme
+                Oturumlar, takvim, denemeler, hedef puan, tüm hedefler, etüt düzeni, canlı kronometre, Gemini yorumları ve ayarlar otomatik eşitlenir
               </span>
             </div>
           </div>
+        </div>
+
+        <div className="sync-scope-pills">
+          <span>✓ Çalışma Saatleri & Takvim</span>
+          <span>✓ Genel & Ders Denemeleri</span>
+          <span>✓ Hedef Puan & Branş Planı</span>
+          <span>✓ Günlük / Haftalık / Ders Hedefleri</span>
+          <span>✓ Etüt Düzeni & Ses Teması</span>
+          <span>✓ Aktif Ders & Canlı Sayaç</span>
+          <span>✓ TUS Tarihi & Tema</span>
+          <span>✓ Gemini Koç Yorumları & Anahtarlar</span>
         </div>
 
         <div className="sync-grid">

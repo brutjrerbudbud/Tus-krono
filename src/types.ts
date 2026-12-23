@@ -56,6 +56,7 @@ export interface ScheduleConfig {
   soundEnabled: boolean;
   vibrateEnabled: boolean;
   soundTheme: SoundTheme;
+  updatedAt?: number;
 }
 
 export interface SchedulePreset {
@@ -123,6 +124,22 @@ export interface AppSettings {
   updatedAt: number;
 }
 
+export interface LiveTimerSyncState {
+  mode: TimerMode;
+  subjectId: TusSubjectId;
+  examSimMin: number;
+  examSimLabel: string;
+  isActive: boolean;
+  isRunning: boolean;
+  waitingForNext: boolean;
+  currentBlockIndex: number;
+  accumulatedMs: number;
+  segmentStartMs: number | null;
+  sessionStartEpoch: number | null;
+  activeBlocks: ScheduleBlock[];
+  updatedAt: number;
+}
+
 export interface AppState {
   version: number;
   sessions: StudySession[];
@@ -130,6 +147,10 @@ export interface AppState {
   settings: AppSettings;
   schedule: ScheduleConfig;
   presets: SchedulePreset[];
+  presetsUpdatedAt?: number;
+  activeSubjectId?: TusSubjectId;
+  activeSubjectUpdatedAt?: number;
+  liveTimer?: LiveTimerSyncState;
 }
 
 export type ActiveTab = 'timer' | 'calendar' | 'stats' | 'exams' | 'sync';

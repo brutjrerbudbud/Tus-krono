@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   CalendarDays,
@@ -21,6 +21,7 @@ import {
   ActiveTab,
   AppSettings,
   AppState,
+  LiveTimerSyncState,
   ScheduleConfig,
   StudySession,
   TrialExam,
@@ -40,16 +41,81 @@ import {
 export function App() {
   const [state, setState] = useState<AppState>(() => loadState());
   const [activeTab, setActiveTab] = useState<ActiveTab>('timer');
-  const [subjectId, setSubjectId] = useState<TusSubjectId>('patoloji');
   const [manualScreensaver, setManualScreensaver] = useState(false);
   const [autoLandscapeActive, setAutoLandscapeActive] = useState(false);
   const [targetModalOpen, setTargetModalOpen] = useState(false);
 
-  // Persist state & push to Electron LAN sync server if running on PC
+  const subjectId: TusSubjectId = state.activeSubjectId || 'patoloji';
+  const suppressAutoSyncRef = useRef(false);
+  const syncInFlightRef = useRef(false);
+  const stateRef = useRef<AppState>(state);
+  stateRef.current = state;
+
+  const triggerPeerSync = useCallback(async () => {
+    const curr = stateRef.current;
+    const peer = (curr.settings.syncPeerUrl || '').trim().replace(/\/+$/, '');
+    if (!peer || syncInFlightRef.current) return;
+
+    syncInFlightRef.current = true;
+    try {
+      const res = await fetch(`${peer}/sync`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-TUS-PIN': curr.settings.syncPin || '4873',
+        },
+        body: JSON.stringify(curr),
+      });
+      if (!res.ok) return;
+      const remote = (await res.json()) as AppState;
+      if (remote && Array.isArray(remote.sessions)) {
+        suppressAutoSyncRef.current = true;
+        setState((prev) => mergeAppStates(prev, remote));
+      }
+    } catch {
+      // Peer offline or different Wi-Fi; silent fail to save battery
+    } finally {
+      syncInFlightRef.current = false;
+    }
+  }, []);
+
+  // Persist state, push to Electron LAN sync server, and debounce full-state auto-sync to peer
   useEffect(() => {
     saveState(state);
     window.tusDesktop?.pushState(state);
-  }, [state]);
+
+    if (suppressAutoSyncRef.current) {
+      suppressAutoSyncRef.current = false;
+      return;
+    }
+
+    const peer = (state.settings.syncPeerUrl || '').trim();
+    if (!peer) return;
+
+    const debounceId = window.setTimeout(() => {
+      void triggerPeerSync();
+    }, 1200);
+    return () => window.clearTimeout(debounceId);
+  }, [state, triggerPeerSync]);
+
+  // Auto-sync on app open and when returning to foreground (Android/PC resume)
+  useEffect(() => {
+    void triggerPeerSync();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void triggerPeerSync();
+      }
+    };
+    const onFocus = () => {
+      void triggerPeerSync();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [triggerPeerSync]);
 
   // Apply light/dark UI theme cleanly on document root
   useEffect(() => {
@@ -61,6 +127,7 @@ export function App() {
   useEffect(() => {
     if (!window.tusDesktop?.onRemoteMergedState) return;
     const unsub = window.tusDesktop.onRemoteMergedState((remoteMerged) => {
+      suppressAutoSyncRef.current = true;
       setState((prev) => mergeAppStates(prev, remoteMerged));
     });
     return unsub;
@@ -114,37 +181,27 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const handleSaveSession = useCallback(
-    (session: StudySession) => {
-      setState((prev) => {
-        const next: AppState = {
-          ...prev,
-          sessions: [session, ...prev.sessions],
-        };
-        // Opportunistic silent sync with PC peer after completing a session (low battery impact)
-        const peer = prev.settings.syncPeerUrl.trim().replace(/\/+$/, '');
-        if (peer && !window.tusDesktop?.isDesktop) {
-          fetch(`${peer}/sync`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-TUS-PIN': prev.settings.syncPin || '4873',
-            },
-            body: JSON.stringify(next),
-          })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((remote) => {
-              if (remote && Array.isArray(remote.sessions)) {
-                setState((curr) => mergeAppStates(curr, remote));
-              }
-            })
-            .catch(() => {});
-        }
-        return next;
-      });
-    },
-    []
-  );
+  const handleSaveSession = useCallback((session: StudySession) => {
+    setState((prev) => ({
+      ...prev,
+      sessions: [session, ...prev.sessions],
+    }));
+  }, []);
+
+  const handleSelectSubject = useCallback((nextSubjectId: TusSubjectId) => {
+    setState((prev) => ({
+      ...prev,
+      activeSubjectId: nextSubjectId,
+      activeSubjectUpdatedAt: Date.now(),
+    }));
+  }, []);
+
+  const handleLiveTimerChange = useCallback((snapshot: LiveTimerSyncState) => {
+    setState((prev) => ({
+      ...prev,
+      liveTimer: snapshot,
+    }));
+  }, []);
 
   const handleUpdateSessionMeta = useCallback(
     (sessionId: string, questionsSolved?: number, note?: string) => {
@@ -200,7 +257,7 @@ export function App() {
   const handleUpdateSchedule = useCallback((patch: Partial<ScheduleConfig>) => {
     setState((prev) => ({
       ...prev,
-      schedule: { ...prev.schedule, ...patch },
+      schedule: { ...prev.schedule, ...patch, updatedAt: Date.now() },
     }));
   }, []);
 
@@ -224,6 +281,8 @@ export function App() {
     schedule: state.schedule,
     subjectId,
     onSaveSession: handleSaveSession,
+    syncedLiveTimer: state.liveTimer,
+    onLiveTimerChange: handleLiveTimerChange,
   });
 
   const todayKey = toLocalDateKey();
@@ -279,6 +338,7 @@ export function App() {
             : {
                 ...prev.schedule,
                 ...nextPlan.recommendedSchedule,
+                updatedAt: Date.now(),
               },
         };
       });
@@ -303,6 +363,7 @@ export function App() {
           : {
               ...prev.schedule,
               ...plan.recommendedSchedule,
+              updatedAt: Date.now(),
             },
       };
     });
@@ -388,7 +449,7 @@ export function App() {
             mode={timer.mode}
             onSwitchMode={timer.switchMode}
             subjectId={subjectId}
-            onSelectSubject={setSubjectId}
+            onSelectSubject={handleSelectSubject}
             schedule={state.schedule}
             onUpdateSchedule={handleUpdateSchedule}
             examSimMin={timer.examSimMin}

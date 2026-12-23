@@ -38,22 +38,96 @@ function mergeStates(local, remote) {
     }
   }
 
-  const remoteNewer = (remote.settings?.updatedAt || 0) > (local.settings?.updatedAt || 0);
-  const mergedSettings = remoteNewer
-    ? {
-        ...local.settings,
-        ...remote.settings,
-        syncPeerUrl: local.settings?.syncPeerUrl || '',
-      }
-    : local.settings;
+  const remoteSettingsNewer =
+    (remote.settings?.updatedAt || 0) > (local.settings?.updatedAt || 0);
+
+  const localReview = local.settings?.lastGeminiReview;
+  const remoteReview = remote.settings?.lastGeminiReview;
+  const newestGeminiReview =
+    (remoteReview?.createdAt || 0) > (localReview?.createdAt || 0)
+      ? remoteReview
+      : localReview;
+
+  const unionGcalSyncedIds = Array.from(
+    new Set([
+      ...(local.settings?.googleCalendarSyncedIds || []),
+      ...(remote.settings?.googleCalendarSyncedIds || []),
+    ])
+  );
+
+  const baseSettings = remoteSettingsNewer
+    ? { ...local.settings, ...remote.settings }
+    : { ...remote.settings, ...local.settings };
+
+  const mergedSettings = {
+    ...baseSettings,
+    subjectWeeklyGoalsMin: remoteSettingsNewer
+      ? { ...(remote.settings?.subjectWeeklyGoalsMin || {}) }
+      : { ...(local.settings?.subjectWeeklyGoalsMin || {}) },
+    googleCalendarSyncedIds: unionGcalSyncedIds,
+    lastGeminiReview: newestGeminiReview,
+    geminiApiKey:
+      (remoteSettingsNewer ? remote.settings?.geminiApiKey : local.settings?.geminiApiKey) ||
+      local.settings?.geminiApiKey ||
+      remote.settings?.geminiApiKey ||
+      '',
+    googleOAuthClientId:
+      (remoteSettingsNewer
+        ? remote.settings?.googleOAuthClientId
+        : local.settings?.googleOAuthClientId) ||
+      local.settings?.googleOAuthClientId ||
+      remote.settings?.googleOAuthClientId ||
+      '',
+    googleCalendarToken:
+      (remoteSettingsNewer
+        ? remote.settings?.googleCalendarToken
+        : local.settings?.googleCalendarToken) ||
+      local.settings?.googleCalendarToken ||
+      remote.settings?.googleCalendarToken ||
+      '',
+    syncPeerUrl: local.settings?.syncPeerUrl || '',
+    autoLandscapeScreensaver: local.settings?.autoLandscapeScreensaver ?? true,
+    screensaverDimLevel: local.settings?.screensaverDimLevel ?? 0.85,
+    updatedAt: Math.max(local.settings?.updatedAt || 0, remote.settings?.updatedAt || 0),
+  };
+
+  const remoteScheduleNewer =
+    (remote.schedule?.updatedAt || 0) > (local.schedule?.updatedAt || 0);
+  const mergedSchedule = remoteScheduleNewer
+    ? { ...local.schedule, ...remote.schedule }
+    : { ...remote.schedule, ...local.schedule };
+
+  const remotePresetsNewer =
+    (remote.presetsUpdatedAt || 0) > (local.presetsUpdatedAt || 0);
+  const mergedPresets =
+    remotePresetsNewer && Array.isArray(remote.presets) && remote.presets.length > 0
+      ? remote.presets
+      : local.presets;
+
+  const remoteSubjectNewer =
+    (remote.activeSubjectUpdatedAt || 0) > (local.activeSubjectUpdatedAt || 0);
+  const mergedActiveSubjectId = remoteSubjectNewer
+    ? remote.activeSubjectId || local.activeSubjectId
+    : local.activeSubjectId || remote.activeSubjectId;
+
+  const remoteTimerNewer =
+    (remote.liveTimer?.updatedAt || 0) > (local.liveTimer?.updatedAt || 0);
+  const mergedLiveTimer = remoteTimerNewer ? remote.liveTimer : local.liveTimer;
 
   return {
     version: 1,
     sessions: Array.from(sessionMap.values()).sort((a, b) => b.startTime - a.startTime),
     exams: Array.from(examMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
     settings: mergedSettings,
-    schedule: local.schedule,
-    presets: local.presets,
+    schedule: mergedSchedule,
+    presets: mergedPresets,
+    presetsUpdatedAt: Math.max(local.presetsUpdatedAt || 0, remote.presetsUpdatedAt || 0),
+    activeSubjectId: mergedActiveSubjectId,
+    activeSubjectUpdatedAt: Math.max(
+      local.activeSubjectUpdatedAt || 0,
+      remote.activeSubjectUpdatedAt || 0
+    ),
+    liveTimer: mergedLiveTimer,
   };
 }
 
@@ -169,4 +243,4 @@ class LocalSyncServer {
   }
 }
 
-module.exports = { LocalSyncServer };
+module.exports = { LocalSyncServer, mergeStates };

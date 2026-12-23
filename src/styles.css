@@ -1794,6 +1794,22 @@ select:focus {
   margin-top: 0.65rem;
 }
 
+.sync-scope-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.65rem;
+}
+
+.sync-scope-pills span {
+  padding: 0.28rem 0.65rem;
+  border-radius: var(--radius-pill);
+  background: var(--emerald-soft);
+  color: var(--emerald-text);
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
 .sync-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(265px, 1fr));

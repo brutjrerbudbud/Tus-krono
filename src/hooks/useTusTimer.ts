@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ScheduleBlock, ScheduleConfig, StudySession, TimerMode, TusSubjectId } from '../types';
+import {
+  LiveTimerSyncState,
+  ScheduleBlock,
+  ScheduleConfig,
+  StudySession,
+  TimerMode,
+  TusSubjectId,
+} from '../types';
 import { buildScheduleBlocks, toLocalDateKey } from '../utils/dateAndStats';
 import { generateId } from '../utils/storage';
 import {
@@ -19,9 +26,17 @@ interface UseTusTimerProps {
   schedule: ScheduleConfig;
   subjectId: TusSubjectId;
   onSaveSession: (session: StudySession) => void;
+  syncedLiveTimer?: LiveTimerSyncState;
+  onLiveTimerChange?: (snapshot: LiveTimerSyncState) => void;
 }
 
-export function useTusTimer({ schedule, subjectId, onSaveSession }: UseTusTimerProps) {
+export function useTusTimer({
+  schedule,
+  subjectId,
+  onSaveSession,
+  syncedLiveTimer,
+  onLiveTimerChange,
+}: UseTusTimerProps) {
   const [mode, setMode] = useState<TimerMode>('pomodoro');
   const [examSimMin, setExamSimMin] = useState<number>(135);
   const [examSimLabel, setExamSimLabel] = useState<string>('TUS Temel Bilimler');
@@ -36,12 +51,80 @@ export function useTusTimer({ schedule, subjectId, onSaveSession }: UseTusTimerP
   const accumulatedMsRef = useRef<number>(0);
   const segmentStartMsRef = useRef<number | null>(null);
   const sessionStartEpochRef = useRef<number | null>(null);
+  const lastTimerUpdateMsRef = useRef<number>(0);
 
   const [lastCompleted, setLastCompleted] = useState<CompletedSessionDraft | null>(null);
 
   // Freeze blocks once a pomodoro sequence starts so mid-session edits don't corrupt queue
   const liveBlocks = useMemo(() => buildScheduleBlocks(schedule), [schedule]);
   const [activeBlocks, setActiveBlocks] = useState<ScheduleBlock[]>(liveBlocks);
+
+  const emitLiveTimer = useCallback(
+    (overrides?: Partial<LiveTimerSyncState>) => {
+      if (!onLiveTimerChange) return;
+      const now = Date.now();
+      lastTimerUpdateMsRef.current = now;
+      onLiveTimerChange({
+        mode: overrides?.mode ?? mode,
+        subjectId: overrides?.subjectId ?? subjectId,
+        examSimMin: overrides?.examSimMin ?? examSimMin,
+        examSimLabel: overrides?.examSimLabel ?? examSimLabel,
+        isActive: overrides?.isActive ?? isActive,
+        isRunning: overrides?.isRunning ?? isRunning,
+        waitingForNext: overrides?.waitingForNext ?? waitingForNext,
+        currentBlockIndex: overrides?.currentBlockIndex ?? currentBlockIndex,
+        accumulatedMs: overrides?.accumulatedMs ?? accumulatedMsRef.current,
+        segmentStartMs:
+          overrides && 'segmentStartMs' in overrides
+            ? overrides.segmentStartMs ?? null
+            : segmentStartMsRef.current,
+        sessionStartEpoch:
+          overrides && 'sessionStartEpoch' in overrides
+            ? overrides.sessionStartEpoch ?? null
+            : sessionStartEpochRef.current,
+        activeBlocks: overrides?.activeBlocks ?? activeBlocks,
+        updatedAt: now,
+      });
+    },
+    [
+      onLiveTimerChange,
+      mode,
+      subjectId,
+      examSimMin,
+      examSimLabel,
+      isActive,
+      isRunning,
+      waitingForNext,
+      currentBlockIndex,
+      activeBlocks,
+    ]
+  );
+
+  // Hydrate timer state when a strictly newer liveTimer arrives from peer sync (PC <-> Android)
+  useEffect(() => {
+    if (!syncedLiveTimer || syncedLiveTimer.updatedAt <= lastTimerUpdateMsRef.current) return;
+    lastTimerUpdateMsRef.current = syncedLiveTimer.updatedAt;
+
+    setMode(syncedLiveTimer.mode);
+    setExamSimMin(syncedLiveTimer.examSimMin);
+    setExamSimLabel(syncedLiveTimer.examSimLabel);
+    setIsActive(syncedLiveTimer.isActive);
+    setIsRunning(syncedLiveTimer.isRunning);
+    setWaitingForNext(syncedLiveTimer.waitingForNext);
+    setCurrentBlockIndex(syncedLiveTimer.currentBlockIndex);
+    if (Array.isArray(syncedLiveTimer.activeBlocks) && syncedLiveTimer.activeBlocks.length > 0) {
+      setActiveBlocks(syncedLiveTimer.activeBlocks);
+    }
+    accumulatedMsRef.current = syncedLiveTimer.accumulatedMs || 0;
+    segmentStartMsRef.current = syncedLiveTimer.segmentStartMs ?? null;
+    sessionStartEpochRef.current = syncedLiveTimer.sessionStartEpoch ?? null;
+
+    const currentMs =
+      syncedLiveTimer.isRunning && syncedLiveTimer.segmentStartMs !== null
+        ? syncedLiveTimer.accumulatedMs + Math.max(0, Date.now() - syncedLiveTimer.segmentStartMs)
+        : syncedLiveTimer.accumulatedMs || 0;
+    setElapsedSec(Math.floor(currentMs / 1000));
+  }, [syncedLiveTimer]);
 
   const blocks = isActive && mode === 'pomodoro' ? activeBlocks : liveBlocks;
   const currentBlock: ScheduleBlock | null =
@@ -219,22 +302,40 @@ export function useTusTimer({ schedule, subjectId, onSaveSession }: UseTusTimerP
 
   const startOrResume = useCallback(() => {
     const now = Date.now();
+    let nextBlocks = activeBlocks;
+    let nextBlockIndex = currentBlockIndex;
+    let nextSessionEpoch = sessionStartEpochRef.current;
+
     if (!isActive) {
       if (mode === 'pomodoro') {
-        setActiveBlocks(buildScheduleBlocks(schedule));
+        nextBlocks = buildScheduleBlocks(schedule);
+        setActiveBlocks(nextBlocks);
+        nextBlockIndex = 0;
         setCurrentBlockIndex(0);
       }
       accumulatedMsRef.current = 0;
       setElapsedSec(0);
+      nextSessionEpoch = now;
       sessionStartEpochRef.current = now;
       setIsActive(true);
     } else if (waitingForNext) {
+      nextSessionEpoch = now;
       sessionStartEpochRef.current = now;
       setWaitingForNext(false);
     }
     segmentStartMsRef.current = now;
     setIsRunning(true);
-  }, [isActive, mode, schedule, waitingForNext]);
+    emitLiveTimer({
+      isActive: true,
+      isRunning: true,
+      waitingForNext: false,
+      currentBlockIndex: nextBlockIndex,
+      accumulatedMs: accumulatedMsRef.current,
+      segmentStartMs: now,
+      sessionStartEpoch: nextSessionEpoch,
+      activeBlocks: nextBlocks,
+    });
+  }, [isActive, mode, schedule, waitingForNext, activeBlocks, currentBlockIndex, emitLiveTimer]);
 
   const pause = useCallback(() => {
     if (!isRunning) return;
@@ -242,7 +343,12 @@ export function useTusTimer({ schedule, subjectId, onSaveSession }: UseTusTimerP
     segmentStartMsRef.current = null;
     setElapsedSec(Math.floor(accumulatedMsRef.current / 1000));
     setIsRunning(false);
-  }, [isRunning, getCurrentElapsedMs]);
+    emitLiveTimer({
+      isRunning: false,
+      accumulatedMs: accumulatedMsRef.current,
+      segmentStartMs: null,
+    });
+  }, [isRunning, getCurrentElapsedMs, emitLiveTimer]);
 
   const toggleRunning = useCallback(() => {
     if (isRunning) pause();
@@ -268,7 +374,16 @@ export function useTusTimer({ schedule, subjectId, onSaveSession }: UseTusTimerP
     setWaitingForNext(false);
     setCurrentBlockIndex(0);
     setElapsedSec(0);
-  }, [mode, currentBlock, getCurrentElapsedMs, commitStudyDuration]);
+    emitLiveTimer({
+      isActive: false,
+      isRunning: false,
+      waitingForNext: false,
+      currentBlockIndex: 0,
+      accumulatedMs: 0,
+      segmentStartMs: null,
+      sessionStartEpoch: null,
+    });
+  }, [mode, currentBlock, getCurrentElapsedMs, commitStudyDuration, emitLiveTimer]);
 
   const resetWithoutSaving = useCallback(() => {
     accumulatedMsRef.current = 0;
@@ -279,7 +394,16 @@ export function useTusTimer({ schedule, subjectId, onSaveSession }: UseTusTimerP
     setWaitingForNext(false);
     setCurrentBlockIndex(0);
     setElapsedSec(0);
-  }, []);
+    emitLiveTimer({
+      isActive: false,
+      isRunning: false,
+      waitingForNext: false,
+      currentBlockIndex: 0,
+      accumulatedMs: 0,
+      segmentStartMs: null,
+      sessionStartEpoch: null,
+    });
+  }, [emitLiveTimer]);
 
   const skipCurrentBlock = useCallback(() => {
     if (mode !== 'pomodoro' || !isActive) return;
@@ -296,12 +420,28 @@ export function useTusTimer({ schedule, subjectId, onSaveSession }: UseTusTimerP
       setIsActive(false);
       setCurrentBlockIndex(0);
       setWaitingForNext(false);
+      emitLiveTimer({
+        isActive: false,
+        isRunning: false,
+        waitingForNext: false,
+        currentBlockIndex: 0,
+        accumulatedMs: 0,
+        segmentStartMs: null,
+        sessionStartEpoch: null,
+      });
     } else {
       setCurrentBlockIndex(nextIdx);
       const now = Date.now();
       sessionStartEpochRef.current = now;
       segmentStartMsRef.current = isRunning ? now : null;
       setWaitingForNext(false);
+      emitLiveTimer({
+        currentBlockIndex: nextIdx,
+        waitingForNext: false,
+        accumulatedMs: 0,
+        segmentStartMs: isRunning ? now : null,
+        sessionStartEpoch: now,
+      });
     }
   }, [
     mode,
@@ -312,6 +452,7 @@ export function useTusTimer({ schedule, subjectId, onSaveSession }: UseTusTimerP
     isRunning,
     getCurrentElapsedMs,
     commitStudyDuration,
+    emitLiveTimer,
   ]);
 
   const switchMode = useCallback(
@@ -321,8 +462,9 @@ export function useTusTimer({ schedule, subjectId, onSaveSession }: UseTusTimerP
       setElapsedSec(0);
       setCurrentBlockIndex(0);
       setWaitingForNext(false);
+      emitLiveTimer({ mode: nextMode, isActive: false, isRunning: false, accumulatedMs: 0 });
     },
-    [isActive]
+    [isActive, emitLiveTimer]
   );
 
   const dismissCompletedDraft = useCallback(() => {

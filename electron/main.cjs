@@ -88,6 +88,8 @@ ipcMain.on('power:keepAwake', (_e, enable) => {
 
 app.whenReady().then(() => {
   createWindow();
+  // Auto-start local LAN sync server on PC startup so Android syncs seamlessly without manual toggle
+  syncServer.start('4873').catch(() => {});
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
