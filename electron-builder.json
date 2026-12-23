@@ -1,0 +1,21 @@
+{
+  "appId": "com.tuskronometre.desktop",
+  "productName": "TUS Kronometre",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "package.json"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ]
+  },
+  "asar": true
+}
