@@ -1,12 +1,16 @@
-name: Build Android APK
+name: Build & Release (Android APK + Windows EXE)
 
 on:
   push:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-android-apk:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -28,7 +32,7 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Install dependencies (skip Electron binary on Linux Android build)
+      - name: Install dependencies (skip Electron binary on Linux)
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: npm ci
@@ -66,3 +70,78 @@ jobs:
           name: TUS-Kronometre-APK
           path: apk-output/TUS-Kronometre.apk
           retention-days: 30
+
+  build-windows-exe:
+    name: Build Windows PC EXE
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build portable Windows EXE
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run pc:build
+
+      - name: Prepare EXE artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path exe-output | Out-Null
+          $exe = Get-ChildItem -Path release -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "No .exe file found in release/" }
+          Copy-Item $exe.FullName -Destination "exe-output/TUS-Kronometre-PC.exe"
+
+      - name: Upload TUS-Kronometre-PC.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: TUS-Kronometre-EXE
+          path: exe-output/TUS-Kronometre-PC.exe
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-android-apk, build-windows-exe]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: TUS-Kronometre-APK
+          path: release-assets
+
+      - name: Download Windows EXE artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: TUS-Kronometre-EXE
+          path: release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          if gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              release-assets/TUS-Kronometre.apk \
+              release-assets/TUS-Kronometre-PC.exe \
+              -R "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "$TAG" \
+              release-assets/TUS-Kronometre.apk \
+              release-assets/TUS-Kronometre-PC.exe \
+              -R "${GITHUB_REPOSITORY}" \
+              --title "TUS Kronometre $TAG" \
+              --notes "Otomatik derlenen **Android APK** (\`TUS-Kronometre.apk\`) ve **Windows PC taşınabilir EXE** (\`TUS-Kronometre-PC.exe\`) paketi (#${GITHUB_RUN_NUMBER})." \
+              --latest
+          fi
